@@ -1,26 +1,26 @@
-# Item Card Try-On · 实物图卡与试穿 Prompt 手册
+# Item Card Try-On · 实物图卡与试穿 Prompt 手册（默认 4 图单轮批量出齐）
 
-## 1. Stage A：棚拍单品图卡 Prompt（生成 `cards/0i.jpg`）
+> **批量出图格式要求**：每轮调用生图模型前，必须先一次性完整输出全部 4 条独立 Prompt（款式1~款式4），随后单轮批量出齐 4 张互不相同的图（**1 条 Prompt 严格只出 1 张，绝不对单个款式重复出 4 张**）。若使用单次固定出 4 张的组图模型（如 Seedream 5.0 组图），须把 4 款不同单品写入同一组图指令，严禁重复输出同一款式。
 
-### 赛道 A：潮流服装平铺图卡（OOTD Flat-Lay）
+## 1. Stage A：4 款棚拍单品图卡 Prompt（生成 `cards/01..04.jpg`）
+
+### 赛道 A：潮流服装平铺图卡（OOTD Flat-Lay · 默认 4 款）
 - **EN（推荐）：**
   `Generate ONE clean 3:4 studio e-commerce flat-lay product photograph on a pure soft off-white background (no person, no head, no hands, no hanger): {ITEM_DESC}. Softbox catalog lighting, centered with generous clean margin, zero text, zero watermark.`
-- **推荐 5 套女装单品：**
+- **推荐 4 套女装单品：**
   1. `清冷韩系`：soft heather-gray oversized ribbed knit cardigan layered over a crisp white crew-neck tee with a delicate thin silver necklace at the collar
   2. `千金小香`：tailored ivory cream bouclé Chanel-style tweed jacket with gold buttons and braided trim over an off-white collar with a dainty black silk bow ribbon and tiny pearl stud earrings
-  3. `甜酷机车`：distressed cropped black faux-leather moto jacket open over a charcoal graphic baby-tee with chunky layered silver chain necklace
-  4. `新中式`：luminous moon-white silk jacquard mandarin-collar blouse with knotted frog buttons and dainty celadon jade drop earrings
-  5. `法式酒红`：romantic deep burgundy square-neck puff-sleeve textured cotton vintage blouse with delicate gold hoop earrings and thin gold pendant necklace
+  3. `新中式`：luminous moon-white silk jacquard mandarin-collar blouse with knotted frog buttons and dainty celadon jade drop earrings
+  4. `法式酒红`：romantic deep burgundy square-neck puff-sleeve textured cotton vintage blouse with delicate gold hoop earrings and thin gold pendant necklace
 
-### 赛道 B：假发头模图卡（复刻抖音爆款假发试戴）
+### 赛道 B：假发头模图卡（复刻抖音爆款假发试戴 · 默认 4 款）
 - **EN（推荐）：**
   `Generate ONE clean 3:4 salon mannequin head wig display photograph on a clean soft studio lavender-blue gradient background (smooth faceless white mannequin head showing ONLY the exact hairstyle): {HAIRSTYLE_DESC}. Crisp studio lighting, realistic glossy hair strands, centered, zero text, zero watermark.`
-- **推荐 5 款假发头模：**
+- **推荐 4 款假发头模：**
   1. `羊毛大卷`：voluminous long jet-black glossy wavy curls with wispy bangs
   2. `芭比浅金`：luxurious honey-platinum blonde long layered beach waves with air bangs
   3. `海王酒红`：vibrant rich wine-red collarbone-length layered hair with soft wispy bangs
   4. `初恋一刀切`：sleek ultra-glossy jet-black chin-length straight bob with middle part
-  5. `高马尾公主卷`：high half-up voluminous dark-chocolate brown cascading curls with airy bangs
 
 ### 赛道 C：萌宠头套/小衣服图卡
 - `Generate ONE clean 3:4 studio flat-lay pet costume product photograph on pure off-white background (no pet, no hands): {PET_ITEM_DESC} (e.g., cute knitted strawberry cat hat / tiny denim biker vest / royal plush mini crown). Centered, crisp lighting, zero text.`
