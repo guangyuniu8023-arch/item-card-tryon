@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
 """
-Morph Trigger Studio — 4-Engine 1080x1920 60fps Viral AI Transformation Compositor
-==================================================================================
-Shares one proven viral kernel (identity-locked subject + intuitive visual trigger
-+ high-contrast controlled transformation), delivered via 4 visually & interactively
-DISTINCT 60fps engines:
-
-  1. item-card-tryon        : Real visual product/wig/outfit cards fly onto the subject & fuse
-  2. swatch-wipe-look       : Pantone color-swatch ribbon sweeps across frame (live split-screen wipe)
-  3. slot-gacha-morph       : Arcade neon slot-machine reel spins, decelerates, locks + SSR gold burst
-  4. casting-grid-spotlight : 2x3 cinema casting monitor wall — develops B&W -> full-screen hero zoom -> all-6 finale
-
-Supports seamless mixing of AI-edited images and AI-generated video clips (I2V / FLF)
-with automatic bounded alignment, procedural per-engine audio/SFX synthesis, and QA export.
+Standalone 1080x1920 60fps Renderer (Pure Pillow + NumPy + FFmpeg · Zero OpenCV)
+- Supports single-command `--out <dir> --config-json '<JSON>'` and `--manifest <path>`
+- Pure tactile motion SFX by default (`audio: "sfx-only"`, no background music)
+- Optional AI video clip (I2V) seamless stitching via ffmpeg pipe
+- Optional 2x2 `grid_sheet` auto-slicing when image tool produces a 4-panel sheet
+- Progress logs go to stderr; stdout emits one structured JSON status object
 """
 
 from __future__ import annotations
@@ -29,7 +22,6 @@ import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
@@ -38,12 +30,21 @@ if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
+if hasattr(sys.stderr, "reconfigure"):
+    try:
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 
 W, H = 1080, 1920
 
 
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
 # =============================================================================
-# Shared Utilities: FFmpeg, Fonts, Alignment, Video Clips, Math
+# FFmpeg & Offline Font Discovery
 # =============================================================================
 
 def find_ffmpeg() -> Optional[str]:
@@ -78,6 +79,12 @@ def find_cjk_font(custom_font: Optional[str] = None) -> Optional[str]:
     candidates: List[str] = []
     if custom_font:
         candidates.append(custom_font)
+
+    skill_root = Path(__file__).resolve().parent.parent
+    for ext in ("*.ttf", "*.otf", "*.ttc"):
+        for p in sorted((skill_root / "assets").glob(f"**/{ext}")):
+            candidates.append(str(p))
+
     win_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     candidates.extend([
         str(win_fonts / "msyhbd.ttc"),
@@ -88,7 +95,12 @@ def find_cjk_font(custom_font: Optional[str] = None) -> Optional[str]:
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/STHeiti Medium.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
     ])
     for p in candidates:
         if p and os.path.isfile(p):
@@ -113,44 +125,131 @@ def load_font(font_path: Optional[str], size: int) -> ImageFont.FreeTypeFont | I
     return ImageFont.load_default()
 
 
-def resolve_path(manifest_dir: Path, raw_path: str) -> str:
+def resolve_path(base_dir: Path, raw_path: str) -> str:
     p = Path(raw_path)
     if p.is_absolute():
         return str(p)
-    cand = (manifest_dir / p).resolve()
-    return str(cand) if cand.exists() else str(p.resolve())
+    cand = (base_dir / p).resolve()
+    if cand.exists():
+        return str(cand)
+    cwd_cand = (Path.cwd() / p).resolve()
+    return str(cwd_cand) if cwd_cand.exists() else str(cand)
 
+
+# =============================================================================
+# Pure Pillow + NumPy Image Utilities & FFT Phase-Correlation Alignment
+# =============================================================================
 
 def load_rgb(path: str) -> np.ndarray:
     im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
     return np.asarray(im, dtype=np.uint8)
 
 
+def slice_2x2_grid(sheet_rgb: np.ndarray, trim_frac: float = 0.015) -> List[np.ndarray]:
+    """Slice a 2x2 four-panel contact sheet cleanly into 4 separate RGB images."""
+    sh, sw = sheet_rgb.shape[:2]
+    mh, mw = sh // 2, sw // 2
+    tx = int(round(mw * trim_frac))
+    ty = int(round(mh * trim_frac))
+    quads = [
+        (0, 0, mw, mh),
+        (mw, 0, sw, mh),
+        (0, mh, mw, sh),
+        (mw, mh, sw, sh),
+    ]
+    out: List[np.ndarray] = []
+    for x0, y0, x1, y1 in quads:
+        out.append(sheet_rgb[y0 + ty : y1 - ty, x0 + tx : x1 - tx].copy())
+    return out
+
+
 def fit_cover(img: np.ndarray, tw: int, th: int) -> np.ndarray:
     h, w = img.shape[:2]
     if w == tw and h == th:
         return img.copy()
-    scale = max(tw / w, th / h)
+    scale = max(tw / max(1, w), th / max(1, h))
     nw = max(tw, int(round(w * scale)))
     nh = max(th, int(round(h * scale)))
-    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LANCZOS4
-    resized = cv2.resize(img, (nw, nh), interpolation=interp)
+    pil_im = Image.fromarray(img, mode="RGB").resize((nw, nh), Image.LANCZOS)
     x0 = (nw - tw) // 2
     y0 = (nh - th) // 2
-    return resized[y0 : y0 + th, x0 : x0 + tw].copy()
+    return np.asarray(pil_im.crop((x0, y0, x0 + tw, y0 + th)), dtype=np.uint8)
+
+
+def resize_rgb(img: np.ndarray, tw: int, th: int, fast: bool = True) -> np.ndarray:
+    if img.shape[1] == tw and img.shape[0] == th:
+        return img
+    resample = Image.BILINEAR if fast else Image.LANCZOS
+    return np.asarray(Image.fromarray(img, mode="RGB").resize((tw, th), resample), dtype=np.uint8)
+
+
+def zoom_crop(rgb: np.ndarray, zoom: float) -> np.ndarray:
+    if zoom <= 1.0008:
+        return rgb
+    h, w = rgb.shape[:2]
+    zw = max(w, int(round(w * zoom)))
+    zh = max(h, int(round(h * zoom)))
+    z = resize_rgb(rgb, zw, zh, fast=True)
+    ox = (zw - w) // 2
+    oy = (zh - h) // 2
+    return z[oy : oy + h, ox : ox + w]
+
+
+def blend_rgb(a: np.ndarray, alpha: float, b: np.ndarray) -> np.ndarray:
+    alpha = max(0.0, min(1.0, float(alpha)))
+    if alpha >= 0.999:
+        return a
+    if alpha <= 0.001:
+        return b
+    out = a.astype(np.float32) * alpha + b.astype(np.float32) * (1.0 - alpha)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _edge_mag(rgb: np.ndarray) -> np.ndarray:
+    g = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]).astype(np.float32)
+    gx = np.zeros_like(g)
+    gy = np.zeros_like(g)
+    gx[:, 1:-1] = g[:, 2:] - g[:, :-2]
+    gy[1:-1, :] = g[2:, :] - g[:-2, :]
+    return np.hypot(gx, gy)
+
+
+def _shift_replicate(rgb: np.ndarray, dx: int, dy: int) -> np.ndarray:
+    h, w = rgb.shape[:2]
+    ys = np.clip(np.arange(h) - dy, 0, h - 1)
+    xs = np.clip(np.arange(w) - dx, 0, w - 1)
+    return rgb[np.ix_(ys, xs)].copy()
 
 
 def safe_align(base_rgb: np.ndarray, var_rgb: np.ndarray) -> Tuple[np.ndarray, Tuple[float, float]]:
+    """Bounded pure-NumPy 2D FFT phase-correlation alignment (zero OpenCV)."""
     h, w = base_rgb.shape[:2]
-    y1, y2 = int(h * 0.12), int(h * 0.88)
-    x1, x2 = int(w * 0.12), int(w * 0.88)
-    gb = cv2.cvtColor(base_rgb[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY).astype(np.float32)
-    gv = cv2.cvtColor(var_rgb[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY).astype(np.float32)
-    eb = cv2.magnitude(cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3))
-    ev = cv2.magnitude(cv2.Sobel(gv, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(gv, cv2.CV_32F, 0, 1, ksize=3))
-    win = cv2.createHanningWindow((eb.shape[1], eb.shape[0]), cv2.CV_32F)
-    (dx, dy), resp = cv2.phaseCorrelate(ev * win, eb * win)
-    if abs(dx) > w * 0.045 or abs(dy) > h * 0.045 or math.hypot(dx, dy) < 1.2 or resp < 0.08:
+    # Downscale for ultra-fast FFT correlation
+    sw, sh = 256, max(128, int(round(256 * h / max(1, w))))
+    b_sm = resize_rgb(base_rgb, sw, sh, fast=True)
+    v_sm = resize_rgb(var_rgb, sw, sh, fast=True)
+
+    y1, y2 = int(sh * 0.12), int(sh * 0.88)
+    x1, x2 = int(sw * 0.12), int(sw * 0.88)
+    eb = _edge_mag(b_sm[y1:y2, x1:x2])
+    ev = _edge_mag(v_sm[y1:y2, x1:x2])
+
+    win = np.outer(np.hanning(eb.shape[0]), np.hanning(eb.shape[1])).astype(np.float32)
+    fb = np.fft.rfft2(eb * win)
+    fv = np.fft.rfft2(ev * win)
+    cross = fb * np.conj(fv)
+    cross /= np.abs(cross) + 1e-8
+    corr = np.fft.irfft2(cross, s=eb.shape)
+    peak_idx = np.unravel_index(int(np.argmax(corr)), corr.shape)
+    resp = float(corr[peak_idx])
+
+    dy_s = peak_idx[0] if peak_idx[0] <= eb.shape[0] // 2 else peak_idx[0] - eb.shape[0]
+    dx_s = peak_idx[1] if peak_idx[1] <= eb.shape[1] // 2 else peak_idx[1] - eb.shape[1]
+
+    dx = float(dx_s) * (w / float(sw))
+    dy = float(dy_s) * (h / float(sh))
+
+    if abs(dx) > w * 0.045 or abs(dy) > h * 0.045 or math.hypot(dx, dy) < 2.0 or resp < 0.07:
         return var_rgb, (0.0, 0.0)
 
     def ncc(a: np.ndarray, b: np.ndarray) -> float:
@@ -158,13 +257,11 @@ def safe_align(base_rgb: np.ndarray, var_rgb: np.ndarray) -> Tuple[np.ndarray, T
         return float(np.sum(am * bm) / (np.linalg.norm(am) * np.linalg.norm(bm) + 1e-6))
 
     s0 = ncc(eb, ev)
-    M = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
-    shifted = cv2.warpAffine(var_rgb, M, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
-    gs = cv2.cvtColor(shifted[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY).astype(np.float32)
-    es = cv2.magnitude(cv2.Sobel(gs, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(gs, cv2.CV_32F, 0, 1, ksize=3))
+    shifted_sm = _shift_replicate(v_sm, int(round(dx_s)), int(round(dy_s)))
+    es = _edge_mag(shifted_sm[y1:y2, x1:x2])
     s1 = ncc(eb, es)
-    if s1 > s0 + 0.015 and s1 > 0.25:
-        return shifted, (float(dx), float(dy))
+    if s1 > s0 + 0.015 and s1 > 0.24:
+        return _shift_replicate(var_rgb, int(round(dx)), int(round(dy))), (dx, dy)
     return var_rgb, (0.0, 0.0)
 
 
@@ -259,18 +356,6 @@ def paste_rounded_rgb(dst: np.ndarray, img_rgb: np.ndarray, x: int, y: int, mask
     dst[dy0:dy1, dx0:dx1] = np.clip(fg * m + bg * (1.0 - m), 0, 255).astype(np.uint8)
 
 
-def zoom_crop(rgb: np.ndarray, zoom: float) -> np.ndarray:
-    if zoom <= 1.0008:
-        return rgb
-    h, w = rgb.shape[:2]
-    zw = max(w, int(round(w * zoom)))
-    zh = max(h, int(round(h * zoom)))
-    z = cv2.resize(rgb, (zw, zh), interpolation=cv2.INTER_LINEAR)
-    ox = (zw - w) // 2
-    oy = (zh - h) // 2
-    return z[oy : oy + h, ox : ox + w]
-
-
 def render_badge_rgba(
     text: str,
     font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
@@ -298,23 +383,24 @@ def render_badge_rgba(
 
 
 class VideoClip:
-    def __init__(self, path: str, tw: int, th: int):
-        cap = cv2.VideoCapture(path)
-        if not cap.isOpened():
-            raise RuntimeError(f"Failed to open video clip: {path}")
-        self.fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        if self.fps < 1.0 or self.fps > 240.0:
-            self.fps = 30.0
-        self.frames: List[np.ndarray] = []
-        while True:
-            ok, bgr = cap.read()
-            if not ok:
-                break
-            self.frames.append(fit_cover(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), tw, th))
-        cap.release()
-        if not self.frames:
-            raise RuntimeError(f"Empty video clip: {path}")
-        self.duration = len(self.frames) / self.fps
+    """Decode optional AI-generated I2V clips cleanly via ffmpeg pipe (zero OpenCV)."""
+
+    def __init__(self, path: str, tw: int, th: int, ffmpeg_exe: Optional[str], target_fps: int = 30):
+        if not ffmpeg_exe:
+            raise RuntimeError(f"ffmpeg is required to read AI video clip: {path}")
+        self.fps = float(target_fps)
+        vf = f"fps={target_fps},scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th}"
+        cmd = [ffmpeg_exe, "-v", "error", "-i", path, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if res.returncode != 0 or not res.stdout:
+            raise RuntimeError(f"Failed to decode video clip {path}: {res.stderr.decode('utf-8', errors='ignore')[:300]}")
+        frame_bytes = tw * th * 3
+        n_frames = len(res.stdout) // frame_bytes
+        if n_frames <= 0:
+            raise RuntimeError(f"Video clip has 0 frames: {path}")
+        arr = np.frombuffer(res.stdout[: n_frames * frame_bytes], dtype=np.uint8).reshape((n_frames, th, tw, 3))
+        self.frames = [arr[i].copy() for i in range(n_frames)]
+        self.duration = n_frames / self.fps
 
     def at(self, local_t: float, loop: bool = False) -> np.ndarray:
         if local_t <= 0.0:
@@ -325,8 +411,27 @@ class VideoClip:
         return self.frames[min(idx, len(self.frames) - 1)]
 
 
+def load_step_images(cfg: Dict[str, Any], base_dir: Path) -> List[np.ndarray]:
+    """Load per-step variant RGB images; supports explicit `steps[i].image` OR 2x2 `grid_sheet` auto-slice."""
+    steps_cfg = cfg["steps"]
+    grid_images: Optional[List[np.ndarray]] = None
+    if cfg.get("grid_sheet"):
+        gp = resolve_path(base_dir, str(cfg["grid_sheet"]))
+        if os.path.isfile(gp):
+            grid_images = slice_2x2_grid(load_rgb(gp))
+    imgs: List[np.ndarray] = []
+    for i, sc in enumerate(steps_cfg):
+        if sc.get("image"):
+            imgs.append(load_rgb(resolve_path(base_dir, str(sc["image"]))))
+        elif grid_images is not None and i < len(grid_images):
+            imgs.append(grid_images[i])
+        else:
+            raise ValueError(f"Step {i + 1} is missing 'image' (and no valid 'grid_sheet' fallback provided).")
+    return imgs
+
+
 # =============================================================================
-# Procedural Per-Engine Audio & Tactile SFX Synthesizer (Pure NumPy)
+# Pure-NumPy Tactile Motion SFX Engine (No Background Music by Default)
 # =============================================================================
 
 def _mix(buf: np.ndarray, start: int, sig: np.ndarray) -> None:
@@ -352,7 +457,7 @@ def _sfx_whoosh(sr: int, rng: np.random.Generator, dur: float = 0.42, amp: float
     return np.column_stack([m * 0.94, m * 1.06])
 
 
-def _sfx_snap(sr: int, idx: int, is_finale: bool = False, amp: float = 0.48) -> np.ndarray:
+def _sfx_snap(sr: int, idx: int, is_finale: bool = False, amp: float = 0.50) -> np.ndarray:
     dur = 0.62 if is_finale else 0.32
     t = np.arange(int(sr * dur)) / sr
     pop = np.sin(2.0 * np.pi * np.cumsum(105.0 + 280.0 * np.exp(-t * 50.0)) / sr) * np.exp(-t * 32.0) * 0.75
@@ -364,20 +469,18 @@ def _sfx_snap(sr: int, idx: int, is_finale: bool = False, amp: float = 0.48) -> 
 
 
 def _sfx_tick(sr: int, pitch: float = 1150.0, amp: float = 0.30) -> np.ndarray:
-    """Crisp mechanical slot-machine ratchet click."""
     n = int(sr * 0.026)
     t = np.arange(n) / sr
     sig = (np.sin(2.0 * np.pi * pitch * t) + 0.5 * np.sin(2.0 * np.pi * pitch * 2.3 * t)) * np.exp(-t * 165.0) * amp
     return np.column_stack([sig, sig])
 
 
-def _sfx_ding_ssr(sr: int, is_ssr: bool = False, amp: float = 0.54) -> np.ndarray:
+def _sfx_ding_ssr(sr: int, is_ssr: bool = False, amp: float = 0.56) -> np.ndarray:
     dur = 1.25 if is_ssr else 0.48
     t = np.arange(int(sr * dur)) / sr
     if not is_ssr:
         m = (np.sin(2.0 * np.pi * 1046.5 * t) * 0.55 + np.sin(2.0 * np.pi * 1568.0 * t) * 0.32) * np.exp(-t * 8.5) * amp
         return np.column_stack([m, m])
-    # Blazing SSR golden bell arpeggio + deep sub drop
     sub = np.sin(2.0 * np.pi * np.cumsum(44.0 + 95.0 * np.exp(-t * 9.0)) / sr) * np.exp(-t * 3.0) * 0.62
     ch = (
         np.sin(2.0 * np.pi * 523.25 * t)
@@ -386,13 +489,10 @@ def _sfx_ding_ssr(sr: int, is_ssr: bool = False, amp: float = 0.54) -> np.ndarra
         + np.sin(2.0 * np.pi * 1046.50 * t)
         + np.sin(2.0 * np.pi * 1318.51 * t) * 0.7
     ) * 0.15 * np.exp(-t * 2.4) * np.minimum(1.0, t / 0.015)
-    L = (sub + ch * 1.06) * amp
-    R = (sub + ch * 0.94) * amp
-    return np.column_stack([L, R])
+    return np.column_stack([(sub + ch * 1.06) * amp, (sub + ch * 0.94) * amp])
 
 
-def _sfx_shutter(sr: int, rng: np.random.Generator, amp: float = 0.44) -> np.ndarray:
-    """Realistic dual-blade DSLR mechanical camera shutter click."""
+def _sfx_shutter(sr: int, rng: np.random.Generator, amp: float = 0.48) -> np.ndarray:
     n = int(sr * 0.095)
     t = np.arange(n) / sr
     noise = np.diff(rng.standard_normal(n), prepend=0.0)
@@ -412,10 +512,7 @@ def build_audio_wav(
     sfx_events: List[Tuple[str, float, Dict[str, Any]]],
     ffmpeg_exe: Optional[str] = None,
 ) -> None:
-    """Synthesize pure tactile motion SFX (no background music by default).
-    If `audio_mode` points to an existing local audio file (.mp3/.wav/.m4a/.mp4),
-    mixes it cleanly underneath the motion SFX.
-    """
+    """Synthesize pure tactile motion SFX (no background music by default)."""
     sr = 44100
     n_samples = int(math.ceil(total_sec * sr))
     buf = np.zeros((n_samples, 2), dtype=np.float64)
@@ -441,7 +538,6 @@ def build_audio_wav(
                 buf[:m] += st[:m] * 0.78
                 has_custom_bgm = True
 
-    # Layer crisp, studio-punchy motion SFX (boosted cleanly when standalone without BGM)
     sfx_gain = 1.0 if has_custom_bgm else 1.32
     if audio_mode not in ("none", "mute"):
         for kind, t_ev, meta in sfx_events:
@@ -472,10 +568,20 @@ def build_audio_wav(
         wf.setframerate(sr)
         wf.writeframes(pcm.tobytes())
 
+# =============================================================================
+# ENGINE: item-card-tryon (Real Visual Product/Wig Cards Flying Onto Subject)
+# =============================================================================
 
-# =============================================================================
-# ENGINE 1: item-card-tryon (Real Visual Product/Wig Cards Flying Onto Subject)
-# =============================================================================
+def crop_anchor_card(img_rgb: np.ndarray, anchor: List[float]) -> np.ndarray:
+    """When no separate flat-lay card_image is supplied, extract a crisp zoomed card around the anchor."""
+    h, w = img_rgb.shape[:2]
+    ax, ay = float(anchor[0]), float(anchor[1])
+    cw, ch = int(w * 0.62), int(h * 0.50)
+    cx, cy = int(w * ax), int(h * ay)
+    x0 = max(0, min(w - cw, cx - cw // 2))
+    y0 = max(0, min(h - ch, cy - ch // 2))
+    return img_rgb[y0 : y0 + ch, x0 : x0 + cw].copy()
+
 
 def make_item_card_rgba(
     card_img: np.ndarray,
@@ -485,24 +591,20 @@ def make_item_card_rgba(
     font: Optional[ImageFont.FreeTypeFont | ImageFont.ImageFont] = None,
     glow: bool = False,
 ) -> np.ndarray:
-    """Render a sleek rounded visual product/item photo card with frosted frame & shadow."""
     fit = fit_cover(card_img, cw, ch)
     m = 24
     radius = 22
     cv = Image.new("RGBA", (cw + m * 2, ch + m * 2), (0, 0, 0, 0))
 
-    # Optional warm highlight glow when ready/flying
     if glow:
         gl = Image.new("RGBA", cv.size, (0, 0, 0, 0))
         ImageDraw.Draw(gl).rounded_rectangle([m - 4, m - 4, m + cw + 4, m + ch + 4], radius=radius + 4, fill=(255, 232, 160, 170))
         cv = Image.alpha_composite(cv, gl.filter(ImageFilter.GaussianBlur(10)))
 
-    # Soft shadow
     sh = Image.new("RGBA", cv.size, (0, 0, 0, 0))
     ImageDraw.Draw(sh).rounded_rectangle([m, m + 8, m + cw, m + ch + 8], radius=radius, fill=(0, 0, 0, 165))
     cv = Image.alpha_composite(cv, sh.filter(ImageFilter.GaussianBlur(10)))
 
-    # Mask photo into rounded rect
     mask = Image.new("L", (cw * 2, ch * 2), 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, cw * 2 - 1, ch * 2 - 1], radius=radius * 2, fill=255)
     mask = mask.resize((cw, ch), Image.LANCZOS)
@@ -510,12 +612,10 @@ def make_item_card_rgba(
     card_pil.putalpha(mask)
     cv.paste(card_pil, (m, m), card_pil)
 
-    # Crisp subtle frame border
     dr = ImageDraw.Draw(cv)
     b_col = (255, 232, 150, 255) if glow else (255, 255, 255, 210)
     dr.rounded_rectangle([m, m, m + cw, m + ch], radius=radius, outline=b_col, width=4 if glow else 3)
 
-    # Optional compact subtle caption pill at bottom edge of card
     if caption and font is not None:
         bb = dr.textbbox((0, 0), caption, font=font)
         tw, th = bb[2] - bb[0], bb[3] - bb[1]
@@ -528,7 +628,25 @@ def make_item_card_rgba(
     return np.asarray(cv, dtype=np.uint8)
 
 
-def build_engine_item_card(cfg: Dict[str, Any], manifest_dir: Path, font_path: Optional[str], fps: int):
+def draw_ring_rgba(frame: np.ndarray, cx: float, cy: float, radius: int, color: Tuple[int, int, int], width: int, alpha: float) -> None:
+    if alpha <= 0.01 or radius <= 1:
+        return
+    pad = radius + width + 6
+    x0, y0 = max(0, int(cx - pad)), max(0, int(cy - pad))
+    x1, y1 = min(W, int(cx + pad)), min(H, int(cy + pad))
+    if x1 <= x0 or y1 <= y0:
+        return
+    ov = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(ov)
+    lx, ly = cx - x0, cy - y0
+    dr.ellipse([lx - radius, ly - radius, lx + radius, ly + radius], outline=(color[0], color[1], color[2], int(round(alpha * 255))), width=width)
+    sp = np.asarray(ov, dtype=np.uint8)
+    a = sp[:, :, 3:4].astype(np.float32) / 255.0
+    dst_roi = frame[y0:y1, x0:x1].astype(np.float32)
+    frame[y0:y1, x0:x1] = np.clip(sp[:, :, :3].astype(np.float32) * a + dst_roi * (1.0 - a), 0, 255).astype(np.uint8)
+
+
+def build_plan(cfg: Dict[str, Any], base_dir: Path, font_path: Optional[str], fps: int, ffmpeg_exe: Optional[str]):
     steps_cfg = cfg["steps"]
     N = len(steps_cfg)
     beat_sec = float(cfg.get("beat_sec", 1.95))
@@ -537,17 +655,18 @@ def build_engine_item_card(cfg: Dict[str, Any], manifest_dir: Path, font_path: O
     show_cap = bool(cfg.get("show_card_caption", False))
     default_anchor = cfg.get("anchor", [0.50, 0.60])
 
-    # Portrait fills tall centered-right stage (just like Douyin Video #2!)
     pw, ph = 912, 1460
     px, py = 148, 220
     photo_mask = make_rounded_mask(pw, ph, 26)
 
-    base_fit = fit_cover(load_rgb(resolve_path(manifest_dir, cfg["base"])), pw, ph)
+    base_fit = fit_cover(load_rgb(resolve_path(base_dir, cfg["base"])), pw, ph)
+    raw_imgs = load_step_images(cfg, base_dir)
+    card_grid = slice_2x2_grid(load_rgb(resolve_path(base_dir, cfg["card_grid_sheet"]))) if cfg.get("card_grid_sheet") else None
+
     steps: List[Dict[str, Any]] = []
     cap_font = load_font(font_path, 24)
     idx_font = load_font(font_path, 30)
 
-    # Compute left rack card geometry so all N cards stack cleanly down the left side
     cw = 216
     ch = min(268, max(190, int((1560 - (N - 1) * 18) / max(1, N))))
     stack_h = N * ch + (N - 1) * 18
@@ -555,14 +674,18 @@ def build_engine_item_card(cfg: Dict[str, Any], manifest_dir: Path, font_path: O
     slot_centers = [(28 + cw / 2.0, top_y + i * (ch + 18) + ch / 2.0) for i in range(N)]
 
     for i, sc in enumerate(steps_cfg):
-        v_img = fit_cover(load_rgb(resolve_path(manifest_dir, sc["image"])), pw, ph)
+        v_img = fit_cover(raw_imgs[i], pw, ph)
         if align_mode == "auto":
             v_img, shift = safe_align(base_fit, v_img)
-            print(f"  [align] step {i + 1}: dx={shift[0]:+.1f} dy={shift[1]:+.1f}")
-        c_src = sc.get("card_image") or sc["image"]
-        c_img = load_rgb(resolve_path(manifest_dir, c_src))
-        vid = VideoClip(resolve_path(manifest_dir, sc["video"]), pw, ph) if sc.get("video") and os.path.isfile(resolve_path(manifest_dir, sc["video"])) else None
+            log(f"  [align] step {i + 1}: dx={shift[0]:+.1f} dy={shift[1]:+.1f}")
         anc = sc.get("anchor", default_anchor)
+        if sc.get("card_image"):
+            c_img = load_rgb(resolve_path(base_dir, sc["card_image"]))
+        elif card_grid is not None and i < len(card_grid):
+            c_img = card_grid[i]
+        else:
+            c_img = crop_anchor_card(v_img, anc)
+        vid = VideoClip(resolve_path(base_dir, sc["video"]), pw, ph, ffmpeg_exe) if sc.get("video") and os.path.isfile(resolve_path(base_dir, sc["video"])) else None
         steps.append({
             "label": str(sc.get("label", f"LOOK {i + 1}")),
             "image": v_img,
@@ -603,9 +726,9 @@ def build_engine_item_card(cfg: Dict[str, Any], manifest_dir: Path, font_path: O
             prev_rgb = base_fit if active == 0 else steps[active - 1]["image"]
             if st["video"] is not None:
                 vf = st["video"].at(dt)
-                p_rgb = cv2.addWeighted(vf, dt / 0.08, st["image"], 1.0 - dt / 0.08, 0) if dt < 0.08 else vf
+                p_rgb = blend_rgb(vf, dt / 0.08, st["image"]) if dt < 0.08 else vf
             else:
-                p_rgb = cv2.addWeighted(st["image"], dt / 0.04, prev_rgb, 1.0 - dt / 0.04, 0) if dt < 0.04 else st["image"]
+                p_rgb = blend_rgb(st["image"], dt / 0.04, prev_rgb) if dt < 0.04 else st["image"]
 
         zoom = 1.0
         if 0.0 <= dt < 0.30:
@@ -615,22 +738,17 @@ def build_engine_item_card(cfg: Dict[str, Any], manifest_dir: Path, font_path: O
 
         paste_rounded_rgb(frame, zoom_crop(p_rgb, zoom), px, py, photo_mask)
 
-        # Subtle luminous fusion flash on impact
         if active >= 0 and dt < 0.24:
             ax, ay = steps[active]["anchor_px"]
             u = dt / 0.24
             rad = int(round(36 + 150 * ease_out_cubic(u)))
             al = (1.0 - u) ** 1.7 * 0.72
-            ov = frame.copy()
-            cv2.circle(ov, (int(ax), int(ay)), rad, (255, 240, 190), max(2, int(7 * (1.0 - u))), cv2.LINE_AA)
-            frame = cv2.addWeighted(ov, al, frame, 1.0 - al, 0)
+            draw_ring_rgba(frame, ax, ay, rad, (255, 240, 190), max(2, int(7 * (1.0 - u))), al)
 
-        # Subtle index HUD at top-right of photo
         if active >= 0:
             hs = steps[active]["hud"]
             alpha_blit(frame, hs, px + pw - (hs.shape[1] - 32) / 2.0, py - 46, scale=1.0, opacity=0.95)
 
-        # Left column visual product cards + current flying card!
         fly_i = active + 1
         if fly_i < N:
             c0 = 0.0 if fly_i == 0 else impacts[fly_i - 1]
@@ -648,7 +766,6 @@ def build_engine_item_card(cfg: Dict[str, Any], manifest_dir: Path, font_path: O
                 fu = ease_in_out_cubic((u - 0.16) / (0.90 - 0.16))
                 cx = sx + (ax - sx) * fu
                 cy = sy + (ay - sy) * fu - 70.0 * math.sin(fu * math.pi)
-                # Grows slightly as it approaches subject (matching Video #2 wig card try-on!)
                 sc_f = 1.0 + 0.26 * fu
                 tilt = -4.0 * math.sin(fu * math.pi)
                 alpha_blit(frame, steps[fly_i]["card_glow"], cx, cy, scale=sc_f, angle_deg=tilt, opacity=1.0)
@@ -674,28 +791,37 @@ def build_engine_item_card(cfg: Dict[str, Any], manifest_dir: Path, font_path: O
         "cover_frame": int((impacts[-1] + 0.4) * fps),
     }
 
-
 # =============================================================================
-# Standalone Skill Entrypoint
+# Standalone CLI Entrypoint (--config-json primary + --manifest compatible)
 # =============================================================================
 
-def render_video(manifest_path: str, out_dir: str, override_fps: Optional[int] = None) -> Dict[str, Any]:
-    mf = Path(manifest_path).resolve()
-    cfg = json.loads(mf.read_text(encoding="utf-8"))
-    out_path = Path(out_dir).resolve()
-    out_path.mkdir(parents=True, exist_ok=True)
+def _rel_str(target: Path) -> str:
+    try:
+        return target.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except Exception:
+        return target.as_posix()
+
+
+def render_video(cfg: Dict[str, Any], base_dir: Path, out_dir: str, override_fps: Optional[int] = None) -> Dict[str, Any]:
+    out_root = Path(out_dir).resolve()
+    outputs_dir = out_root / "outputs"
+    work_dir = out_root / "work"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
 
     fps = int(override_fps or cfg.get("fps", 60))
     font_path = find_cjk_font(cfg.get("font"))
     ffmpeg_exe = find_ffmpeg()
+    if not ffmpeg_exe:
+        raise RuntimeError("ffmpeg binary not found in PATH or imageio_ffmpeg.")
 
-    plan = build_engine_item_card(cfg, mf.parent, font_path, fps)
+    plan = build_plan(cfg, base_dir, font_path, fps, ffmpeg_exe)
     total_sec = float(plan["total_sec"])
     total_frames = int(round(total_sec * fps))
     audio_mode = str(cfg.get("audio", plan["default_audio"]))
 
-    wav_tmp = str(out_path / "_audio_tmp.wav")
-    mp4_out = str(out_path / "output.mp4")
+    wav_tmp = str(work_dir / "_audio_tmp.wav")
+    mp4_out = outputs_dir / "final.mp4"
     build_audio_wav(wav_tmp, total_sec, float(plan["beat_sec"]), audio_mode, plan["sfx_events"], ffmpeg_exe)
 
     qa_targets: List[Tuple[str, int]] = [(lbl, max(0, min(total_frames - 1, fn))) for lbl, fn in plan["qa_targets"]]
@@ -704,27 +830,22 @@ def render_video(manifest_path: str, out_dir: str, override_fps: Optional[int] =
     cover_idx = max(0, min(total_frames - 1, int(plan["cover_frame"])))
     cover_rgb: Optional[np.ndarray] = None
 
-    ff_proc: Optional[subprocess.Popen] = None
-    cv_writer: Optional[cv2.VideoWriter] = None
-    if ffmpeg_exe:
-        ff_proc = subprocess.Popen(
-            [
-                ffmpeg_exe, "-y",
-                "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
-                "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
-                "-i", wav_tmp,
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "17",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                "-c:a", "aac", "-b:a", "192k", "-shortest",
-                mp4_out,
-            ],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
-    else:
-        cv_writer = cv2.VideoWriter(mp4_out, cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (W, H))
+    ff_proc = subprocess.Popen(
+        [
+            ffmpeg_exe, "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{W}x{H}", "-r", str(fps), "-i", "-",
+            "-i", wav_tmp,
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            "-c:a", "aac", "-b:a", "192k", "-shortest",
+            str(mp4_out),
+        ],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
 
-    print(f"[item-card-tryon] Rendering {total_frames} frames ({total_sec:.2f}s @ {fps}fps) | audio={audio_mode}")
+    log(f"[item-card-tryon] Rendering {total_frames} frames ({total_sec:.2f}s @ {fps}fps) | audio={audio_mode}")
     render_fn = plan["render_frame"]
 
     try:
@@ -735,34 +856,29 @@ def render_video(manifest_path: str, out_dir: str, override_fps: Optional[int] =
             if f_idx == cover_idx:
                 cover_rgb = frame.copy()
 
-            if ff_proc is not None and ff_proc.stdin is not None:
+            if ff_proc.stdin is not None:
                 ff_proc.stdin.write(frame.tobytes())
-            elif cv_writer is not None:
-                cv_writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
 
             if (f_idx + 1) % max(1, fps * 3) == 0 or f_idx == total_frames - 1:
-                print(f"  [progress] {f_idx + 1}/{total_frames} ({(f_idx + 1) * 100.0 / total_frames:.0f}%)")
+                log(f"  [progress] {f_idx + 1}/{total_frames} ({(f_idx + 1) * 100.0 / total_frames:.0f}%)")
     finally:
-        if ff_proc is not None:
-            if ff_proc.stdin is not None:
-                ff_proc.stdin.close()
-            err = ff_proc.stderr.read() if ff_proc.stderr else b""
-            rc = ff_proc.wait()
-            if rc != 0:
-                raise RuntimeError(f"ffmpeg failed (rc={rc}): {err.decode('utf-8', errors='ignore')[-800:]}")
-        if cv_writer is not None:
-            cv_writer.release()
+        if ff_proc.stdin is not None:
+            ff_proc.stdin.close()
+        err = ff_proc.stderr.read() if ff_proc.stderr else b""
+        rc = ff_proc.wait()
         if os.path.exists(wav_tmp):
             try:
                 os.remove(wav_tmp)
             except OSError:
                 pass
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg failed (rc={rc}): {err.decode('utf-8', errors='ignore')[-800:]}")
 
-    cover_path = str(out_path / "cover.jpg")
+    cover_path = work_dir / "cover.jpg"
     if cover_rgb is not None:
-        Image.fromarray(cover_rgb).save(cover_path, quality=94)
+        Image.fromarray(cover_rgb).save(str(cover_path), quality=94)
 
-    qa_path = str(out_path / "qa_contact_sheet.jpg")
+    qa_path = work_dir / "qa_contact_sheet.jpg"
     n_t = len(qa_targets)
     cols = min(5, max(3, int(math.ceil(math.sqrt(n_t * 1.4)))))
     rows = int(math.ceil(n_t / cols))
@@ -777,30 +893,65 @@ def render_video(manifest_path: str, out_dir: str, override_fps: Optional[int] =
         dr.text((x0 + 8, y0 + 6), f"{lbl} ({fn / fps:.2f}s)", font=qa_font, fill=(255, 224, 96))
         if fn in qa_captured:
             sheet.paste(Image.fromarray(qa_captured[fn]).resize((tw, th), Image.LANCZOS), (x0, y0 + hdr_h))
-    sheet.save(qa_path, quality=90)
+    sheet.save(str(qa_path), quality=90)
 
-    summary = {
+    result = {
+        "status": "success",
         "skill": "item-card-tryon",
-        "output_mp4": mp4_out,
-        "qa_contact_sheet": qa_path,
-        "cover": cover_path,
-        "duration_sec": round(total_sec, 3),
-        "fps": fps,
-        "resolution": f"{W}x{H}",
-        "encoder": "ffmpeg-libx264-aac" if ffmpeg_exe else "opencv-mp4v",
-        "font_used": font_path or "PIL-default",
+        "artifact": {
+            "relative_path": _rel_str(mp4_out),
+            "path": str(mp4_out),
+            "duration_sec": round(total_sec, 3),
+            "fps": fps,
+            "resolution": f"{W}x{H}",
+        },
+        "qa": {
+            "keyframes_relative_path": _rel_str(qa_path),
+            "keyframes_path": str(qa_path),
+            "cover_relative_path": _rel_str(cover_path),
+        },
+        "checks": {
+            "glyph_coverage": "ok" if font_path else "fallback",
+            "external_network_urls": 0,
+            "audio_mode": audio_mode,
+        },
+        "visual_review": "not_performed",
     }
-    print("[item-card-tryon] DONE:", json.dumps(summary, ensure_ascii=False))
-    return summary
+    print(json.dumps(result, ensure_ascii=False))
+    return result
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="item-card-tryon 1080x1920 60fps Renderer")
-    ap.add_argument("--manifest", required=True, help="Path to manifest.json")
-    ap.add_argument("--out", required=True, help="Output directory")
+    ap.add_argument("--out", required=True, help="Output directory (writes outputs/final.mp4 and work/qa_contact_sheet.jpg)")
+    ap.add_argument("--config-json", default=None, help="Inline JSON config string (recommended single-command mode)")
+    ap.add_argument("--manifest", "--config", dest="manifest", default=None, help="Path to JSON config file (or '-' for stdin)")
     ap.add_argument("--fps", type=int, default=None, help="Optional FPS override")
     args = ap.parse_args()
-    render_video(args.manifest, args.out, override_fps=args.fps)
+
+    try:
+        if args.config_json:
+            cfg = json.loads(args.config_json)
+            base_dir = Path.cwd()
+        elif args.manifest:
+            if args.manifest == "-":
+                cfg = json.loads(sys.stdin.read())
+                base_dir = Path.cwd()
+            else:
+                mf = Path(args.manifest).resolve()
+                cfg = json.loads(mf.read_text(encoding="utf-8"))
+                base_dir = mf.parent
+        else:
+            raise ValueError("Provide either --config-json '<JSON>' or --manifest <path>.")
+        render_video(cfg, base_dir, args.out, override_fps=args.fps)
+    except Exception as exc:
+        err_obj = {
+            "status": "failed",
+            "skill": "item-card-tryon",
+            "error": {"code": type(exc).__name__, "message": str(exc)},
+        }
+        print(json.dumps(err_obj, ensure_ascii=False))
+        sys.exit(1)
 
 
 if __name__ == "__main__":

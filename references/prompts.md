@@ -1,51 +1,63 @@
 # Item Card Try-On · 实物图卡与试穿 Prompt 手册（默认 4 图单轮批量出齐）
 
-> **批量出图格式要求**：每轮调用生图模型前，必须先一次性完整输出全部 4 条独立 Prompt（款式1~款式4），随后单轮批量出齐 4 张互不相同的图（**1 条 Prompt 严格只出 1 张，绝不对单个款式重复出 4 张**）。若使用单次固定出 4 张的组图模型（如 Seedream 5.0 组图），须把 4 款不同单品写入同一组图指令，严禁重复输出同一款式。
-
-## 1. Stage A：4 款棚拍单品图卡 Prompt（生成 `cards/01..04.jpg`）
-
-### 赛道 A：潮流服装平铺图卡（OOTD Flat-Lay · 默认 4 款）
-- **EN（推荐）：**
-  `Generate ONE clean 3:4 studio e-commerce flat-lay product photograph on a pure soft off-white background (no person, no head, no hands, no hanger): {ITEM_DESC}. Softbox catalog lighting, centered with generous clean margin, zero text, zero watermark.`
-- **推荐 4 套女装单品：**
-  1. `清冷韩系`：soft heather-gray oversized ribbed knit cardigan layered over a crisp white crew-neck tee with a delicate thin silver necklace at the collar
-  2. `千金小香`：tailored ivory cream bouclé Chanel-style tweed jacket with gold buttons and braided trim over an off-white collar with a dainty black silk bow ribbon and tiny pearl stud earrings
-  3. `新中式`：luminous moon-white silk jacquard mandarin-collar blouse with knotted frog buttons and dainty celadon jade drop earrings
-  4. `法式酒红`：romantic deep burgundy square-neck puff-sleeve textured cotton vintage blouse with delicate gold hoop earrings and thin gold pendant necklace
-
-### 赛道 B：假发头模图卡（复刻抖音爆款假发试戴 · 默认 4 款）
-- **EN（推荐）：**
-  `Generate ONE clean 3:4 salon mannequin head wig display photograph on a clean soft studio lavender-blue gradient background (smooth faceless white mannequin head showing ONLY the exact hairstyle): {HAIRSTYLE_DESC}. Crisp studio lighting, realistic glossy hair strands, centered, zero text, zero watermark.`
-- **推荐 4 款假发头模：**
-  1. `羊毛大卷`：voluminous long jet-black glossy wavy curls with wispy bangs
-  2. `芭比浅金`：luxurious honey-platinum blonde long layered beach waves with air bangs
-  3. `海王酒红`：vibrant rich wine-red collarbone-length layered hair with soft wispy bangs
-  4. `初恋一刀切`：sleek ultra-glossy jet-black chin-length straight bob with middle part
-
-### 赛道 C：萌宠头套/小衣服图卡
-- `Generate ONE clean 3:4 studio flat-lay pet costume product photograph on pure off-white background (no pet, no hands): {PET_ITEM_DESC} (e.g., cute knitted strawberry cat hat / tiny denim biker vest / royal plush mini crown). Centered, crisp lighting, zero text.`
+> **批量出图铁律**：调用生图模型前，必须先一次性完整输出全部 4 条独立 Prompt（款式1~款式4），随后单轮批量出齐 4 张互不相同的图（**1 款式 = 1 张图，严禁对单个款式生成 4 张重复图**）。
 
 ---
 
-## 2. Stage B：双图参考 1:1 精准试穿 Prompt（输入 `[用户底图, cards/0i.jpg]`）
+## 1. 推荐 3 条高爆款赛道（4 款组合）
 
-- **ZH：**
-  `将【图2】中的真实单品/发型 1:1 精准穿戴到【图1】中主体身上（颜色、材质、版型、细节与配饰与【图2】完全一致）。100% 严格锁死【图1】人物的真实五官长相、眼神表情、姿势动作、身体比例、机位构图与原始背景不变，严禁换脸或移动构图中心，自然融合原图光影。`
-- **EN：**
-  `Virtually dress/fit the exact item or hairstyle shown in Image 2 onto the subject in Image 1 with 1:1 fidelity to Image 2's color, fabric texture, cut, and accessories. Strictly lock 100% of Image 1's exact real face, expression, pose, body scale, camera framing, and original background unchanged, blending natural lighting seamlessly.`
+### 赛道 A：潮流穿搭 OOTD（锚点 `[0.50, 0.62]` · 默认 4 款）
+1. `清冷韩系`：浅花灰宽松罗纹针织开衫内搭纯白圆领 T 恤与极细银色锁骨链
+2. `千金小香`：奶白粗花呢金扣滚边小香风短外套、黑丝带蝴蝶结领口与迷你珍珠耳钉
+3. `新中式`：月白真丝提花立领盘扣国风上衣配淡青玉坠耳环
+4. `法式酒红`：复古深酒红方领泡泡袖肌理棉衬衫配纤细金色耳圈与细金锁骨链
+
+### 赛道 B：假发试戴（锚点 `[0.50, 0.28]` · 复刻抖音假发头模贴脸）
+1. `羊毛大卷`：丰盈乌黑光泽长卷发配轻盈八字空气刘海
+2. `芭比浅金`：柔和蜂蜜浅金层次微卷海浪长发配空气刘海
+3. `海王酒红`：高级浓郁酒红锁骨层次中长发配法式碎刘海
+4. `初恋一刀切`：丝滑乌黑高光泽齐下巴直发一刀切中分短发
+
+### 赛道 C：萌宠头套/小衣服（锚点 `[0.50, 0.34]` 或 `[0.50, 0.62]`）
+1. `草莓毛线帽` / 2. `牛仔机车马甲` / 3. `复古小皇冠披风` / 4. `格纹侦探贝雷帽与领结`
 
 ---
 
-## 3. 可选生视频 Prompt（I2V 活体试戴秀）
+## 2. 默认 1 轮直出 4 张试穿图模板（免额外图卡轮次，脚本自动裁切锚点图卡）
 
-- **服装试穿 I2V（3–5s）：**
-  `严格以输入图片为首帧无缝启动，固定机位不切镜。人物保持真实五官完全不变，自然展现对镜试衣的微动态：轻轻整理衣领、放松微转肩膀展示面料版型，眼神看向镜头露出自信轻笑。`
-- **假发试戴 I2V（3–5s）：**
-  `严格以输入图片为首帧无缝启动，固定机位不切镜。人物保持真实五官完全不变，轻轻抬手拨动一侧新发丝并自然微歪头微笑，发丝随动作呈现真实光泽飘动。`
+### 路径 A：并发 / 数组单图工具（同一轮提交 4 条，每条显式设 `n=1`）
+先一次性写出以下 4 条，再同一轮并发调用（每条仅出 1 张）：
+- **Prompt 1（清冷韩系，`n=1`）**：`基于参考原图，将人物上装与配饰精准换穿为【浅花灰宽松罗纹针织开衫内搭纯白圆领 T 恤与细银项链】。100% 严格锁死原图人物的真实五官、表情、发型、姿势动作、机位构图与原始背景不变，自然融合原图光影，3:4 竖图，无文字无水印。`
+- **Prompt 2（千金小香，`n=1`）**：`基于参考原图，将人物上装与配饰精准换穿为【奶白粗花呢金扣小香风短外套、黑丝带领结与珍珠耳钉】。100% 严格锁死原图人物的真实五官、表情、发型、姿势动作、机位构图与原始背景不变，自然融合原图光影，3:4 竖图，无文字无水印。`
+- **Prompt 3（新中式，`n=1`）**：`基于参考原图，将人物上装与配饰精准换穿为【月白真丝提花立领盘扣国风上衣配淡青玉坠耳环】。100% 严格锁死原图人物的真实五官、表情、发型、姿势动作、机位构图与原始背景不变，自然融合原图光影，3:4 竖图，无文字无水印。`
+- **Prompt 4（法式酒红，`n=1`）**：`基于参考原图，将人物上装与配饰精准换穿为【复古深酒红方领泡泡袖衬衫配细金耳圈与金项链】。100% 严格锁死原图人物的真实五官、表情、发型、姿势动作、机位构图与原始背景不变，自然融合原图光影，3:4 竖图，无文字无水印。`
+
+### 路径 B：端内 4 张不同组图模板（适用于单次默认/固定出 4 张的模型，如 Seedream 5.0 组图）
+严禁只传 1 个款式！将 4 款合并为唯一一条组图指令，1 次调用出齐 4 张不同试穿图：
+> `基于参考原图，一次性生成一组 4 张彼此完全不同的 3:4 竖屏一键试穿效果图（每张均 100% 严格锁死原图人物真实五官、眼神表情、姿势、机位构图与原始背景纹丝不动，仅精准更换对应部位单品并自然融合原图光影，4 张款式绝不重复）：第 1 张换穿浅花灰宽松罗纹针织开衫搭白 T 与细银链；第 2 张换穿奶白金扣粗花呢小香风外套配黑丝带领结；第 3 张换穿月白真丝提花立领盘扣新中式上衣；第 4 张换穿复古深酒红方领泡泡袖法式衬衫。4 张必须严格对应 4 套不同穿搭，严禁重复同一款式，无文字无水印。`
+
+### 路径 C：2×2 四宫格单图兜底模板（配合 JSON `"grid_sheet"` 自动切分 + 自动裁图卡）
+> `基于参考原图生成一张无边框、无分割白线、无文字水印的 2×2 四宫格 3:4 试穿对比图，四个象限保持人物五官、姿势、构图与背景完全一致，仅精准换穿 4 套完全不同的上装：左上=浅花灰针织开衫配白 T；右上=奶白小香风粗花呢外套；左下=月白盘扣新中式真丝上衣；右下=深酒红法式方领泡泡袖衬衫。`
 
 ---
 
-## 4. 爆款发布文案与评论钩子
+## 3. 进阶：用户自带 4 张商品图 / 独立棚拍图卡双图试穿
 
-- 穿搭版：`把 5 件心动衣服直接往身上贴！评论区帮我选，明天出门穿第几件最显气质？#AI试衣 #OOTD #穿搭图鉴`
-- 假发版：`原来我原本的发型才是本体锚点😂 第 3 个酒红头发好像还不错？姐妹们投一票！#AI换发型 #发型参考`
+- **双图参考 1:1 试穿 Prompt（输入 `[用户底图, cards/0i.jpg]`）：**
+  `将【图2】中的真实单品/发型 1:1 精准穿戴到【图1】主体身上（颜色、材质、版型与配饰与【图2】完全一致）。100% 锁死【图1】人物真实五官、表情、姿势、身体比例、机位构图与原始背景不变，自然融合原图光影，无文字无水印。`
+- **如需额外生成 4 张纯白底棚拍商品平铺图卡（可选单独一轮）：**
+  `Generate ONE clean 3:4 studio e-commerce flat-lay product photograph on a pure soft off-white background (no person, no hands, no hanger): {ITEM_DESC}. Crisp softbox catalog lighting, centered, zero text, zero watermark.`
+
+---
+
+## 4. 可选生视频 Prompt（I2V 活体试衣镜）
+
+- **服装试穿 I2V（3–5s）：** `严格以输入图片为首帧无缝启动，固定机位不切镜。人物保持真实五官不变，自然展现对镜试衣微动态：轻轻整理衣领、放松微转肩线展示面料版型，眼神看向镜头自信轻笑。`
+- **假发试戴 I2V（3–5s）：** `严格以输入图片为首帧无缝启动，固定机位不切镜。人物保持真实五官不变，轻抬手拨动一侧发丝并自然微歪头微笑，发丝随动作呈现真实光泽飘动。`
+
+---
+
+## 5. 爆款发布文案与评论钩子
+
+- 穿搭版：`把 4 套心动衣服直接贴身上试穿！评论区帮我选，明天出门穿第几套最显气质？#AI试衣 #OOTD #穿搭图鉴`
+- 假发版：`4 款爆火发型一键贴脸试戴，姐妹们帮我投一票哪款最修饰脸型！#AI换发型 #发型参考`
